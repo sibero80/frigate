@@ -1,5 +1,9 @@
-/** ONNX embedding models that require local model downloads. GenAI providers are not in this list. */
-export const JINA_EMBEDDING_MODELS = ["jinav1", "jinav2"] as const;
+/** Built-in local embedding models that require model downloads. GenAI providers are not in this list. */
+export const JINA_EMBEDDING_MODELS = [
+  "jinav1",
+  "jinav2",
+  "axengine_mobileclip2",
+] as const;
 
 /**
  * Sentinel the backend substitutes for saved credentials (api keys,

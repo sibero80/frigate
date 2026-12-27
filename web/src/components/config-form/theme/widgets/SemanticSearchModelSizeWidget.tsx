@@ -9,7 +9,7 @@ export function SemanticSearchModelSizeWidget(props: WidgetProps) {
       {...props}
       options={{
         ...props.options,
-        builtInModels: ["jinav1", "jinav2"],
+        builtInModels: ["jinav1", "jinav2", "axengine_mobileclip2"],
         i18nPrefix: "semanticSearchModelSize",
       }}
     />

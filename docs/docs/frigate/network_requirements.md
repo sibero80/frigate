@@ -27,7 +27,7 @@ The following models are downloaded automatically the first time their associate
 
 | Feature                                                                                       | Models Downloaded                                                          | Source               |
 | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | -------------------- |
-| [Semantic search](/configuration/semantic_search)                                             | Jina CLIP v1 or v2 (ONNX) + tokenizer                                      | HuggingFace          |
+| [Semantic search](/configuration/semantic_search)                                             | Jina CLIP v1 or v2 (ONNX) + tokenizer, or MobileCLIP2-S2 (AXEngine `.axmodel`) + BPE vocab | HuggingFace          |
 | [Face recognition](/configuration/face_recognition)                                           | FaceNet, ArcFace, face detection model                                     | GitHub               |
 | [License plate recognition](/configuration/license_plate_recognition)                         | PaddleOCR (detection, classification, recognition) + YOLOv9 plate detector | GitHub               |
 | [Bird classification](/configuration/bird_classification)                                     | MobileNetV2 bird model + label map                                         | GitHub               |

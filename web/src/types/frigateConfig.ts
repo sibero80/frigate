@@ -33,7 +33,11 @@ export interface FaceRecognitionConfig {
 }
 
 // a GenAI provider name is also accepted by the backend
-export type SearchModel = "jinav1" | "jinav2" | (string & NonNullable<unknown>);
+export type SearchModel =
+  | "jinav1"
+  | "jinav2"
+  | "axengine_mobileclip2"
+  | (string & NonNullable<unknown>);
 export type SearchModelSize = "small" | "large";
 
 export type DetectResolutionSource = "config" | "probed" | "default";

@@ -134,6 +134,10 @@ class TestFeatureMappings(unittest.TestCase):
     def test_models_named_after_a_provider_are_genai(self):
         self.assertEqual(features.semantic_model("jinav2"), SemanticSearchModel.jinav2)
         self.assertEqual(
+            features.semantic_model("axengine_mobileclip2"),
+            SemanticSearchModel.axengine_mobileclip2,
+        )
+        self.assertEqual(
             features.semantic_model("my-ollama"), SemanticSearchModel.genai
         )
         self.assertIsNone(features.semantic_model(None))

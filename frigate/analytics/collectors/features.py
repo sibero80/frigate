@@ -64,7 +64,7 @@ def semantic_model(model: object) -> SemanticSearchModel | None:
     if name is None:
         return None
 
-    if name in ("jinav1", "jinav2"):
+    if name in ("jinav1", "jinav2", "axengine_mobileclip2"):
         return SemanticSearchModel(name)
 
     return SemanticSearchModel.genai

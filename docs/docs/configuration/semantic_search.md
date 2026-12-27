@@ -131,6 +131,20 @@ Switching between V1 and V2 requires reindexing your embeddings. The embeddings 
 
 :::
 
+### AXEngine MobileCLIP2 (AXERA NPU)
+
+On systems with an AXERA AX650N or AX8850N NPU (such as the Radxa AICore AX-M1), you can run semantic search completely on the NPU using [AXERA-TECH/MobileCLIP](https://huggingface.co/AXERA-TECH/MobileCLIP) (`MobileCLIP2-S2`). Both the image encoder (~109 MiB) and text encoder (~137 MiB) execute on the NPU with minimal host CPU and RAM overhead. This model supports English queries.
+
+Set `model` to `axengine_mobileclip2`:
+
+```yaml
+semantic_search:
+  enabled: true
+  model: axengine_mobileclip2
+```
+
+The AXEngine runtime and the compiled `.axmodel` files are downloaded automatically on first startup. Switching to or from `axengine_mobileclip2` requires setting `reindex: true` once so existing embeddings are rebuilt in the MobileCLIP2 vector space.
+
 ### GenAI Provider
 
 Frigate can use a GenAI provider for semantic search embeddings when that provider has the `embeddings` role. See [Provider support](/configuration/genai/genai_config#provider-support) for which providers can serve this role.

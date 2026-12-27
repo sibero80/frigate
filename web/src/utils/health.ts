@@ -562,7 +562,10 @@ function enrichmentSpecs(config: FrigateConfig): EnrichmentSpec[] {
       enabled: ss.enabled,
       requested: ss.device ?? (ss.model_size === "large" ? "GPU" : "CPU"),
       explicit: ss.device != null,
-      remote: ss.model !== "jinav1" && ss.model !== "jinav2",
+      remote:
+        ss.model !== "jinav1" &&
+        ss.model !== "jinav2" &&
+        ss.model !== "axengine_mobileclip2",
       nvidiaOnly: false,
       presenceOnly: false,
     },

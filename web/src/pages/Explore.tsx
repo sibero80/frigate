@@ -326,37 +326,45 @@ export default function Explore() {
     !(JINA_EMBEDDING_MODELS as readonly string[]).includes(modelVersion);
 
   // Text model state (skipped for GenAI - no local models)
-  const { payload: textModelState } = useModelState(
-    modelVersion === "jinav1"
-      ? "jinaai/jina-clip-v1-text_model_fp16.onnx"
-      : modelSize === "large"
-        ? "jinaai/jina-clip-v2-model_fp16.onnx"
-        : "jinaai/jina-clip-v2-model_quantized.onnx",
-  );
+  const textModelFile =
+    modelVersion === "axengine_mobileclip2"
+      ? "AXERA-TECH/MobileCLIP-mobileclip2_s2_text_encoder.axmodel"
+      : modelVersion === "jinav1"
+        ? "jinaai/jina-clip-v1-text_model_fp16.onnx"
+        : modelSize === "large"
+          ? "jinaai/jina-clip-v2-model_fp16.onnx"
+          : "jinaai/jina-clip-v2-model_quantized.onnx";
+  const { payload: textModelState } = useModelState(textModelFile);
 
   // Tokenizer state
   const { payload: textTokenizerState } = useModelState(
-    modelVersion === "jinav1"
-      ? "jinaai/jina-clip-v1-tokenizer"
-      : "jinaai/jina-clip-v2-tokenizer",
+    modelVersion === "axengine_mobileclip2"
+      ? "AXERA-TECH/MobileCLIP-bpe_simple_vocab_16e6.txt.gz"
+      : modelVersion === "jinav1"
+        ? "jinaai/jina-clip-v1-tokenizer"
+        : "jinaai/jina-clip-v2-tokenizer",
   );
 
   // Vision model state (same as text model for jinav2)
   const visionModelFile =
-    modelVersion === "jinav1"
-      ? modelSize === "large"
-        ? "jinaai/jina-clip-v1-vision_model_fp16.onnx"
-        : "jinaai/jina-clip-v1-vision_model_quantized.onnx"
-      : modelSize === "large"
-        ? "jinaai/jina-clip-v2-model_fp16.onnx"
-        : "jinaai/jina-clip-v2-model_quantized.onnx";
+    modelVersion === "axengine_mobileclip2"
+      ? "AXERA-TECH/MobileCLIP-mobileclip2_s2_image_encoder.axmodel"
+      : modelVersion === "jinav1"
+        ? modelSize === "large"
+          ? "jinaai/jina-clip-v1-vision_model_fp16.onnx"
+          : "jinaai/jina-clip-v1-vision_model_quantized.onnx"
+        : modelSize === "large"
+          ? "jinaai/jina-clip-v2-model_fp16.onnx"
+          : "jinaai/jina-clip-v2-model_quantized.onnx";
   const { payload: visionModelState } = useModelState(visionModelFile);
 
-  // Preprocessor/feature extractor state
+  // Preprocessor/feature extractor state (axengine_mobileclip2 has no separate preprocessor file)
   const { payload: visionFeatureExtractorState } = useModelState(
-    modelVersion === "jinav1"
-      ? "jinaai/jina-clip-v1-preprocessor_config.json"
-      : "jinaai/jina-clip-v2-preprocessor_config.json",
+    modelVersion === "axengine_mobileclip2"
+      ? "AXERA-TECH/MobileCLIP-mobileclip2_s2_image_encoder.axmodel"
+      : modelVersion === "jinav1"
+        ? "jinaai/jina-clip-v1-preprocessor_config.json"
+        : "jinaai/jina-clip-v2-preprocessor_config.json",
   );
 
   const allModelsLoaded = useMemo(() => {

@@ -29,6 +29,15 @@ from frigate.types import ModelStatusTypesEnum
 from frigate.util.builtin import EventsPerSecond, InferenceSpeed, serialize
 from frigate.util.file import get_event_thumbnail_bytes
 
+from .axengine.mobileclip2_embedding import (
+    BPE_VOCAB_FILE,
+    TEXT_MODEL_FILE,
+    VISION_MODEL_FILE,
+    AXEngineMobileCLIP2Embedding,
+)
+from .axengine.mobileclip2_embedding import (
+    MODEL_NAME as AXENGINE_MOBILECLIP2_MODEL_NAME,
+)
 from .genai_embedding import GenAIEmbedding
 from .onnx.jina_v1_embedding import JinaV1ImageEmbedding, JinaV1TextEmbedding
 from .onnx.jina_v2_embedding import JinaV2Embedding
@@ -141,6 +150,16 @@ class Embeddings:
             self.vision_embedding = lambda input_data: self.embedding(
                 input_data, embedding_type="vision"
             )
+        elif model_cfg == SemanticSearchModelEnum.axengine_mobileclip2:
+            self.embedding = AXEngineMobileCLIP2Embedding(
+                requestor=self.requestor,
+            )
+            self.text_embedding = lambda input_data: self.embedding(
+                input_data, embedding_type="text"
+            )
+            self.vision_embedding = lambda input_data: self.embedding(
+                input_data, embedding_type="vision"
+            )
         else:
             # Default to jinav1
             self.text_embedding = JinaV1TextEmbedding(
@@ -171,6 +190,12 @@ class Embeddings:
                 if self.config.semantic_search.model_size == "large"
                 else "jinaai/jina-clip-v2-model_quantized.onnx",
                 "jinaai/jina-clip-v2-preprocessor_config.json",
+            ]
+        elif model_cfg == SemanticSearchModelEnum.axengine_mobileclip2:
+            models = [
+                f"{AXENGINE_MOBILECLIP2_MODEL_NAME}-{VISION_MODEL_FILE}",
+                f"{AXENGINE_MOBILECLIP2_MODEL_NAME}-{TEXT_MODEL_FILE}",
+                f"{AXENGINE_MOBILECLIP2_MODEL_NAME}-{BPE_VOCAB_FILE}",
             ]
         else:  # Default to jinav1
             models = [
@@ -338,6 +363,11 @@ class Embeddings:
             batch_size = 1
         elif self.config.semantic_search.model == SemanticSearchModelEnum.jinav2:
             batch_size = 4
+        elif (
+            self.config.semantic_search.model
+            == SemanticSearchModelEnum.axengine_mobileclip2
+        ):
+            batch_size = 12
         else:
             batch_size = 32
         current_page = 1

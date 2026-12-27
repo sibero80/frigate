@@ -143,6 +143,7 @@ class EnrichmentDevice(StrEnum):
 class SemanticSearchModel(StrEnum):
     jinav1 = "jinav1"
     jinav2 = "jinav2"
+    axengine_mobileclip2 = "axengine_mobileclip2"
     genai = "genai"
 
 

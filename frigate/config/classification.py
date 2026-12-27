@@ -19,6 +19,7 @@ __all__ = [
 class SemanticSearchModelEnum(str, Enum):
     jinav1 = "jinav1"
     jinav2 = "jinav2"
+    axengine_mobileclip2 = "axengine_mobileclip2"
 
 
 class AudioTranscriptionModelEnum(str, Enum):
