@@ -1,9 +1,11 @@
 import logging
-import os.path
+import os
 import re
 import urllib.request
-from typing import Literal
+from typing import Any, Literal
 
+import cv2
+import numpy as np
 from pydantic import ConfigDict
 
 from frigate.const import MODEL_CACHE_DIR
@@ -38,6 +40,186 @@ supported_models = {
 
 model_cache_dir = os.path.join(MODEL_CACHE_DIR, "axengine_cache/")
 
+_STRIDES = (8, 16, 32)
+_DFL_REG_MAX = 16
+_DFL_CHANNELS = 4 * _DFL_REG_MAX
+_DFL_BINS = np.arange(_DFL_REG_MAX, dtype=np.float32)
+
+
+def _xyxy_to_xywh(boxes: np.ndarray) -> list[list[float]]:
+    xywh = boxes.copy()
+    xywh[:, 2] = boxes[:, 2] - boxes[:, 0]
+    xywh[:, 3] = boxes[:, 3] - boxes[:, 1]
+    return xywh.tolist()
+
+
+def _finalize_detections(
+    boxes_list: list[np.ndarray],
+    scores_list: list[np.ndarray],
+    classes_list: list[np.ndarray],
+    width: int,
+    height: int,
+    score_threshold: float,
+    nms_threshold: float,
+) -> np.ndarray:
+    """Clip boxes, run class-aware NMS, sort descending, and pack into (20, 6) float32."""
+    detections = np.zeros((20, 6), np.float32)
+    if not boxes_list:
+        return detections
+
+    boxes = np.concatenate(boxes_list, axis=0)
+    scores = np.concatenate(scores_list, axis=0)
+    classes = np.concatenate(classes_list, axis=0)
+
+    boxes[:, [0, 2]] = np.clip(boxes[:, [0, 2]], 0.0, float(width))
+    boxes[:, [1, 3]] = np.clip(boxes[:, [1, 3]], 0.0, float(height))
+    valid = (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1])
+    if not np.any(valid):
+        return detections
+
+    boxes = boxes[valid]
+    scores = scores[valid]
+    classes = classes[valid]
+
+    keep_all: list[int] = []
+    for cls_id in np.unique(classes):
+        idx = np.flatnonzero(classes == cls_id)
+        keep = cv2.dnn.NMSBoxes(
+            _xyxy_to_xywh(boxes[idx]),
+            scores[idx].tolist(),
+            score_threshold=score_threshold,
+            nms_threshold=nms_threshold,
+        )
+        if len(keep) > 0:
+            keep_all.extend(idx[np.asarray(keep).reshape(-1)].tolist())
+
+    if not keep_all:
+        return detections
+
+    keep_arr = np.asarray(keep_all, dtype=np.int64)
+    # Sort strictly descending by confidence; Frigate stops reading at the first d[1] < threshold
+    order = keep_arr[np.argsort(scores[keep_arr])[::-1][:20]]
+    inv_w = 1.0 / float(width)
+    inv_h = 1.0 / float(height)
+    for i, idx in enumerate(order):
+        x1, y1, x2, y2 = boxes[idx]
+        detections[i] = [
+            float(classes[idx]),
+            float(scores[idx]),
+            float(y1 * inv_h),
+            float(x1 * inv_w),
+            float(y2 * inv_h),
+            float(x2 * inv_w),
+        ]
+    return detections
+
+
+def _post_process_yolo26(
+    outputs: list[np.ndarray],
+    binding: dict[str, int],
+    width: int,
+    height: int,
+    score_threshold: float = 0.4,
+    nms_threshold: float = 0.45,
+) -> np.ndarray:
+    """Decode Pulsar2 YOLO26 6-output axmodels (ltrb box[4] + class[C] per stride)."""
+    logit_min = float(np.log(score_threshold / (1.0 - score_threshold)))
+    boxes_list: list[np.ndarray] = []
+    scores_list: list[np.ndarray] = []
+    classes_list: list[np.ndarray] = []
+
+    for stride in _STRIDES:
+        logits = outputs[binding[f"s{stride}_class"]][0]
+        max_logit = logits.max(axis=2)
+        gy, gx = np.nonzero(max_logit >= logit_min)
+        if gx.size == 0:
+            continue
+
+        best_cls = np.argmax(logits[gy, gx], axis=1)
+        best_logit = max_logit[gy, gx]
+        dist = outputs[binding[f"s{stride}_box"]][0, gy, gx]
+
+        ax = gx.astype(np.float32) + 0.5
+        ay = gy.astype(np.float32) + 0.5
+        x1 = (ax - dist[:, 0]) * stride
+        y1 = (ay - dist[:, 1]) * stride
+        x2 = (ax + dist[:, 2]) * stride
+        y2 = (ay + dist[:, 3]) * stride
+
+        boxes_list.append(np.stack((x1, y1, x2, y2), axis=1))
+        scores_list.append(1.0 / (1.0 + np.exp(-best_logit)))
+        classes_list.append(best_cls)
+
+    return _finalize_detections(
+        boxes_list,
+        scores_list,
+        classes_list,
+        width,
+        height,
+        score_threshold,
+        nms_threshold,
+    )
+
+
+def _post_process_yolo_dfl(
+    outputs: list[np.ndarray],
+    binding: dict[str, int],
+    mode: str,
+    width: int,
+    height: int,
+    score_threshold: float = 0.4,
+    nms_threshold: float = 0.45,
+) -> np.ndarray:
+    """Decode Pulsar2 DFL (reg_max=16) YOLO11 (3x 64+C) and YOLOv8 (6x 64/C) axmodels."""
+    logit_min = float(np.log(score_threshold / (1.0 - score_threshold)))
+    boxes_list: list[np.ndarray] = []
+    scores_list: list[np.ndarray] = []
+    classes_list: list[np.ndarray] = []
+
+    for stride in _STRIDES:
+        if mode == "dfl_merged":
+            raw = outputs[binding[f"s{stride}"]][0]
+            bbox_raw = raw[:, :, :_DFL_CHANNELS]
+            logits = raw[:, :, _DFL_CHANNELS:]
+        else:
+            bbox_raw = outputs[binding[f"s{stride}_box"]][0]
+            logits = outputs[binding[f"s{stride}_class"]][0]
+
+        max_logit = logits.max(axis=2)
+        gy, gx = np.nonzero(max_logit >= logit_min)
+        if gx.size == 0:
+            continue
+
+        best_cls = np.argmax(logits[gy, gx], axis=1)
+        best_logit = max_logit[gy, gx]
+
+        dfl = bbox_raw[gy, gx].reshape(-1, 4, _DFL_REG_MAX)
+        dfl = dfl - np.max(dfl, axis=-1, keepdims=True)
+        e = np.exp(dfl)
+        prob = e / np.sum(e, axis=-1, keepdims=True)
+        dist = np.sum(prob * _DFL_BINS, axis=-1)
+
+        ax = gx.astype(np.float32) + 0.5
+        ay = gy.astype(np.float32) + 0.5
+        x1 = (ax - dist[:, 0]) * stride
+        y1 = (ay - dist[:, 1]) * stride
+        x2 = (ax + dist[:, 2]) * stride
+        y2 = (ay + dist[:, 3]) * stride
+
+        boxes_list.append(np.stack((x1, y1, x2, y2), axis=1))
+        scores_list.append(1.0 / (1.0 + np.exp(-best_logit)))
+        classes_list.append(best_cls)
+
+    return _finalize_detections(
+        boxes_list,
+        scores_list,
+        classes_list,
+        width,
+        height,
+        score_threshold,
+        nms_threshold,
+    )
+
 
 class AxengineDetectorConfig(BaseDetectorConfig):
     """AXERA AX650N/AX8850N NPU detector running compiled .axmodel files via the AXEngine runtime."""
@@ -71,14 +253,74 @@ class Axengine(DetectionApi):
         model_path = config.model.path or "frigate-yolov9-tiny"
         model_props = self.parse_model_input(model_path)
         self.session = axe.InferenceSession(model_props["path"])
+        inputs = self.session.get_inputs()
+        self.input_name = inputs[0].name if inputs else "images"
+        self.output_mode, self.output_binding = self._detect_output_layout()
+        logger.info(
+            "AXEngine loaded %s (input=%s, size=%dx%d, output_mode=%s)",
+            model_props["path"],
+            self.input_name,
+            self.width,
+            self.height,
+            self.output_mode,
+        )
+
+    def _detect_output_layout(self) -> tuple[str, dict[str, int]]:
+        outs = self.session.get_outputs()
+        if len(outs) == 1:
+            return "single", {}
+
+        shapes = [tuple(o.shape) for o in outs]
+        if any(len(s) != 4 or s[0] != 1 for s in shapes):
+            return "single", {}
+
+        if len(outs) == 6:
+            grid_dims = {(self.height // s, self.width // s): s for s in _STRIDES}
+            for box_ch, mode_name in ((4, "yolo26"), (_DFL_CHANNELS, "dfl_split")):
+                binding: dict[str, int] = {}
+                cls_channels: set[int] = set()
+                for idx, shape in enumerate(shapes):
+                    stride = grid_dims.get((shape[1], shape[2]))
+                    if stride is None:
+                        continue
+                    ch = shape[3]
+                    if ch == box_ch and f"s{stride}_box" not in binding:
+                        binding[f"s{stride}_box"] = idx
+                    elif ch != box_ch and ch >= 1:
+                        binding[f"s{stride}_class"] = idx
+                        cls_channels.add(ch)
+                if len(binding) == 6 and len(cls_channels) == 1:
+                    return mode_name, binding
+
+        if len(outs) == 3:
+            grid_dims = {(self.height // s, self.width // s): s for s in _STRIDES}
+            binding = {}
+            ch_set: set[int] = set()
+            for idx, shape in enumerate(shapes):
+                stride = grid_dims.get((shape[1], shape[2]))
+                if stride is not None and shape[3] > _DFL_CHANNELS:
+                    binding[f"s{stride}"] = idx
+                    ch_set.add(shape[3])
+            if len(binding) == 3 and len(ch_set) == 1:
+                return "dfl_merged", binding
+
+        return "single", {}
 
     def __del__(self):
         pass
 
-    def parse_model_input(self, model_path):
-        model_props = {}
-        model_props["preset"] = True
+    def parse_model_input(self, model_path: str) -> dict[str, Any]:
+        model_props: dict[str, Any] = {}
 
+        if model_path.endswith(".axmodel"):
+            if not os.path.isfile(model_path):
+                raise FileNotFoundError(f"AXEngine model file not found: {model_path}")
+            model_props["preset"] = False
+            model_props["path"] = model_path
+            model_props["model_type"] = ModelTypeEnum.yologeneric
+            return model_props
+
+        model_props["preset"] = True
         model_matched = False
 
         for model_type, pattern in supported_models.items():
@@ -88,33 +330,45 @@ class Axengine(DetectionApi):
 
         if model_matched:
             model_props["filename"] = model_path + ".axmodel"
-            model_props["path"] = model_cache_dir + model_props["filename"]
+            model_props["path"] = os.path.join(model_cache_dir, model_props["filename"])
 
             if not os.path.isfile(model_props["path"]):
                 self.download_model(model_props["filename"])
         else:
-            supported_models_str = ", ".join(model[1:-1] for model in supported_models)
-            raise Exception(
-                f"Model {model_path} is unsupported. Provide your own model or choose one of the following: {supported_models_str}"
+            supported_models_str = ", ".join(supported_models.values())
+            raise ValueError(
+                f"Model {model_path} is unsupported. Provide a local .axmodel file path "
+                f"or choose a preset matching: {supported_models_str}"
             )
         return model_props
 
-    def download_model(self, filename):
-        if not os.path.isdir(model_cache_dir):
-            os.mkdir(model_cache_dir)
+    def download_model(self, filename: str) -> None:
+        os.makedirs(model_cache_dir, exist_ok=True)
 
-        HF_ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co")
+        hf_endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co")
         urllib.request.urlretrieve(
-            f"{HF_ENDPOINT}/AXERA-TECH/frigate-resource/resolve/axmodel/{filename}",
-            model_cache_dir + filename,
+            f"{hf_endpoint}/AXERA-TECH/frigate-resource/resolve/axmodel/{filename}",
+            os.path.join(model_cache_dir, filename),
         )
 
-    def detect_raw(self, tensor_input):
-        results = None
-        results = self.session.run(None, {"images": tensor_input})
-        if self.detector_config.model.model_type == ModelTypeEnum.yologeneric:
-            return post_process_yolo(results, self.width, self.height)
-        else:
+    def detect_raw(self, tensor_input: np.ndarray) -> np.ndarray:
+        results = self.session.run(
+            None, {self.input_name: np.ascontiguousarray(tensor_input)}
+        )
+        if self.detector_config.model.model_type != ModelTypeEnum.yologeneric:
             raise ValueError(
                 f'Model type "{self.detector_config.model.model_type}" is currently not supported.'
             )
+        if self.output_mode == "yolo26":
+            return _post_process_yolo26(
+                results, self.output_binding, self.width, self.height
+            )
+        if self.output_mode in ("dfl_merged", "dfl_split"):
+            return _post_process_yolo_dfl(
+                results,
+                self.output_binding,
+                self.output_mode,
+                self.width,
+                self.height,
+            )
+        return post_process_yolo(results, self.width, self.height)

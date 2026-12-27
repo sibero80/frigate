@@ -949,9 +949,33 @@ The AXEngine python package is not part of the Frigate image. It is downloaded a
 
 ### Configuration {#configuration-axengine}
 
-When configuring the AXEngine detector, you have to specify the model name.
+When configuring the AXEngine detector, you can use a preset model name (such as `frigate-yolov9-tiny`) or point `path` at a local `.axmodel` file.
 
 <ModelConfigDropdown detectorTitle="AXEngine" models={objectDetectorsModels.axengine.models} />
+
+#### Using a Custom `.axmodel`
+
+You can run any AX650/AX8850 YOLO `.axmodel` compiled with the Pulsar2 toolchain by setting `path` to an existing `.axmodel` file inside `/config/model_cache/`. The plugin automatically detects the compiled output layout, supporting:
+
+- Single-output YOLO models (`[1, 4+C, N]` or `[1, N, 4+C]`, such as `frigate-yolov9-tiny`)
+- 6-output Pulsar2 YOLO26 models (stride 8/16/32 `box[4]` + `class[C]` heads)
+- 3-output Pulsar2 YOLO11 DFL models (stride 8/16/32 `64+C` merged heads)
+- 6-output Pulsar2 YOLOv8 DFL models (stride 8/16/32 `box[64]` + `class[C]` split heads)
+
+Make sure `width`, `height`, and `input_pixel_format` match the compiled model (for example, `640` x `640` and `rgb` for standard AXERA Pulsar2 YOLO26/YOLO11/YOLOv8 `.axmodel` releases).
+
+```yaml
+models:
+  - devices:
+      - axengine
+    path: /config/model_cache/axengine_cache/yolo26l_640.axmodel
+    model_type: yolo-generic
+    width: 640
+    height: 640
+    input_dtype: int
+    input_pixel_format: rgb
+    labelmap_path: /labelmap/coco-80.txt
+```
 
 ---
 
