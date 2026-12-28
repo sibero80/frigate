@@ -133,17 +133,21 @@ Switching between V1 and V2 requires reindexing your embeddings. The embeddings 
 
 ### AXEngine MobileCLIP2 (AXERA NPU)
 
-On systems with an AXERA AX650N or AX8850N NPU (such as the Radxa AICore AX-M1), you can run semantic search completely on the NPU using [AXERA-TECH/MobileCLIP](https://huggingface.co/AXERA-TECH/MobileCLIP) (`MobileCLIP2-S2`). Both the image encoder (~109 MiB) and text encoder (~137 MiB) execute on the NPU with minimal host CPU and RAM overhead. This model supports English queries.
+On systems with an AXERA AX650N or AX8850N NPU (such as the Radxa AICore AX-M1 PCIe card or AX650N SBC) with host AXCL/AXEngine libraries and device nodes mounted into the Frigate container (see [AXERA installation](/frigate/installation#axera)), you can run semantic search completely on the NPU using [AXERA-TECH/MobileCLIP](https://huggingface.co/AXERA-TECH/MobileCLIP). This model supports English queries and avoids host CPU load on low-power or non-AVX hosts.
 
-Set `model` to `axengine_mobileclip2`:
+Set `model` to `axengine_mobileclip2` and select `model_size`:
+
+- `small` (default): `MobileCLIP2-S2` (~109 MiB vision + ~137 MiB text, ~247 MiB NPU CMM total, fast inference, recommended for most AX650N/AX8850N setups).
+- `large`: `MobileCLIP2-S4` (~741 MiB vision + ~236 MiB text, ~977 MiB NPU CMM total, higher retrieval accuracy, requires an 8 GB AX650N/AX8850N card with ample free CMM).
 
 ```yaml
 semantic_search:
   enabled: true
   model: axengine_mobileclip2
+  model_size: small
 ```
 
-The AXEngine runtime and the compiled `.axmodel` files are downloaded automatically on first startup. Switching to or from `axengine_mobileclip2` requires setting `reindex: true` once so existing embeddings are rebuilt in the MobileCLIP2 vector space.
+The AXEngine runtime and compiled `.axmodel` files are downloaded automatically on first startup once a supported AXERA NPU execution provider (`AXCLRTExecutionProvider` or `AxEngineExecutionProvider`) is detected. Switching to or from `axengine_mobileclip2`, or changing between `small` and `large`, requires setting `reindex: true` once so existing embeddings are rebuilt in the new vector space.
 
 ### GenAI Provider
 

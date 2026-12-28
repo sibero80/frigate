@@ -1,8 +1,9 @@
-"""AXEngine MobileCLIP2-S2 semantic search embedding backend.
+"""AXEngine MobileCLIP2 semantic search embedding backend.
 
 Runs both vision and text encoders on AXERA AX650N/AX8850N NPUs via axengine.
-Outputs L2-normalized 512-dim embeddings zero-padded to 768-dim float32 to match
-Frigate's sqlite-vec FLOAT[768] cosine tables with identical cosine distance.
+Maps model_size="small" to MobileCLIP2-S2 (512-dim, zero-padded to 768) and
+model_size="large" to MobileCLIP2-S4 (native 768-dim). Outputs L2-normalized
+768-dim float32 vectors matching Frigate's sqlite-vec FLOAT[768] cosine tables.
 """
 
 from __future__ import annotations
@@ -31,14 +32,28 @@ from frigate.util.runtime_deps import activate, ensure_installed
 logger = logging.getLogger(__name__)
 
 MODEL_NAME = "AXERA-TECH/MobileCLIP"
-VISION_MODEL_FILE = "mobileclip2_s2_image_encoder.axmodel"
-TEXT_MODEL_FILE = "mobileclip2_s2_text_encoder.axmodel"
 BPE_VOCAB_FILE = "bpe_simple_vocab_16e6.txt.gz"
+SUPPORTED_PROVIDERS = ("AXCLRTExecutionProvider", "AxEngineExecutionProvider")
 
 _IMAGE_SIZE = 256
 _CONTEXT_LENGTH = 77
-_TEXT_BATCH_SIZE = 3
 _OUTPUT_DIM = 768
+_BPE_CACHE_MAXSIZE = 8192
+
+
+def get_model_files(model_size: str) -> tuple[str, str, str]:
+    """Return (repo_subdir, vision_filename, text_filename) for model_size."""
+    if model_size == "large":
+        return (
+            "mobileclip2_s4",
+            "mobileclip2_s4_image_encoder.axmodel",
+            "mobileclip2_s4_text_encoder.axmodel",
+        )
+    return (
+        "mobileclip2_s2",
+        "mobileclip2_s2_image_encoder.axmodel",
+        "mobileclip2_s2_text_encoder.axmodel",
+    )
 
 
 @lru_cache(maxsize=1)
@@ -76,7 +91,7 @@ def _clean_text(text: str) -> str:
 
 
 class ClipSimpleTokenizer:
-    """Pure-Python OpenAI CLIP BPE tokenizer without torch or ftfy."""
+    """Pure-Python OpenAI CLIP BPE tokenizer with bounded LRU cache (no torch/ftfy)."""
 
     def __init__(self, bpe_path: str):
         self.byte_encoder = _bytes_to_unicode()
@@ -97,21 +112,17 @@ class ClipSimpleTokenizer:
         self.bpe_ranks: dict[tuple[str, str], int] = dict(
             zip(merge_tuples, range(len(merge_tuples)))
         )
-        self.cache: dict[str, str] = {
-            "<|startoftext|>": "<|startoftext|>",
-            "<|endoftext|>": "<|endoftext|>",
-        }
         self.pat = re.compile(
             r"""<\|startoftext\|>|<\|endoftext\|>|'s|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+""",
             re.IGNORECASE,
         )
         self.sot_id = self.encoder["<|startoftext|>"]
         self.eot_id = self.encoder["<|endoftext|>"]
+        self._bpe_cached = lru_cache(maxsize=_BPE_CACHE_MAXSIZE)(self._bpe_uncached)
 
-    def _bpe(self, token: str) -> str:
-        cached = self.cache.get(token)
-        if cached is not None:
-            return cached
+    def _bpe_uncached(self, token: str) -> str:
+        if token in ("<|startoftext|>", "<|endoftext|>"):
+            return token
         word = tuple(token[:-1]) + (token[-1] + "</w>",)
         pairs = _get_pairs(word)
         if not pairs:
@@ -141,9 +152,7 @@ class ClipSimpleTokenizer:
             if len(word) == 1:
                 break
             pairs = _get_pairs(word)
-        result = " ".join(word)
-        self.cache[token] = result
-        return result
+        return " ".join(word)
 
     def encode_to_array(self, texts: list[str]) -> np.ndarray:
         out = np.zeros((len(texts), _CONTEXT_LENGTH), dtype=np.int32)
@@ -152,7 +161,7 @@ class ClipSimpleTokenizer:
             bpe_tokens: list[int] = [self.sot_id]
             for tok in re.findall(self.pat, cleaned):
                 encoded = "".join(self.byte_encoder[b] for b in tok.encode("utf-8"))
-                for bpe_tok in self._bpe(encoded).split(" "):
+                for bpe_tok in self._bpe_cached(encoded).split(" "):
                     bpe_tokens.append(self.encoder[bpe_tok])
             bpe_tokens.append(self.eot_id)
             if len(bpe_tokens) > _CONTEXT_LENGTH:
@@ -176,30 +185,60 @@ def l2_normalize_and_pad(arr: np.ndarray, output_dim: int = _OUTPUT_DIM) -> np.n
     return padded
 
 
+def _ensure_axengine_runtime() -> Any:
+    """Install/activate axengine and verify an AXERA NPU execution provider is present."""
+    ensure_installed(AXENGINE_MANIFEST)
+    activate(AXENGINE_MANIFEST)
+
+    try:
+        import axengine as axe
+    except ModuleNotFoundError:
+        raise ImportError(
+            "AXEngine is not installed; check startup logs for runtime dependency errors"
+        ) from None
+
+    get_providers = getattr(axe, "get_available_providers", None)
+    if callable(get_providers):
+        providers = list(get_providers())
+        if not any(p in SUPPORTED_PROVIDERS for p in providers):
+            raise RuntimeError(
+                f"No supported AXEngine NPU provider found (available: {providers}; "
+                f"expected one of {SUPPORTED_PROVIDERS}). Ensure host AXCL/AXEngine "
+                "libraries and device nodes are mounted into the container."
+            )
+
+    return axe
+
+
 class AXEngineMobileCLIP2Embedding(BaseEmbedding):
-    """MobileCLIP2-S2 vision and text encoder running on AXERA AX650N/AX8850N NPUs."""
+    """MobileCLIP2 vision and text encoder running on AXERA AX650N/AX8850N NPUs."""
 
     def __init__(
         self,
         requestor: InterProcessRequestor,
+        model_size: str = "small",
         embedding_type: str | None = None,
     ):
+        variant_dir, vision_file, text_file = get_model_files(model_size)
         hf_endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co")
         download_urls = {
-            VISION_MODEL_FILE: (
-                f"{hf_endpoint}/{MODEL_NAME}/resolve/main/mobileclip2_s2/AX650/{VISION_MODEL_FILE}"
+            vision_file: (
+                f"{hf_endpoint}/{MODEL_NAME}/resolve/main/{variant_dir}/AX650/{vision_file}"
             ),
-            TEXT_MODEL_FILE: (
-                f"{hf_endpoint}/{MODEL_NAME}/resolve/main/mobileclip2_s2/AX650/{TEXT_MODEL_FILE}"
+            text_file: (
+                f"{hf_endpoint}/{MODEL_NAME}/resolve/main/{variant_dir}/AX650/{text_file}"
             ),
             BPE_VOCAB_FILE: f"{hf_endpoint}/{MODEL_NAME}/resolve/main/{BPE_VOCAB_FILE}",
         }
         super().__init__(
             model_name=MODEL_NAME,
-            model_file=VISION_MODEL_FILE,
+            model_file=vision_file,
             download_urls=download_urls,
         )
         self.requestor = requestor
+        self.model_size = model_size
+        self.vision_model_file = vision_file
+        self.text_model_file = text_file
         self.embedding_type = embedding_type
         self.download_path = os.path.join(MODEL_CACHE_DIR, self.model_name)
         self.tokenizer: ClipSimpleTokenizer | None = None
@@ -207,13 +246,19 @@ class AXEngineMobileCLIP2Embedding(BaseEmbedding):
         self.text_session: Any = None
         self.vision_input_name = "image"
         self.text_input_name = "text"
+        self.text_batch_size = 1
         self._call_lock = threading.Lock()
+
+        # Verify AXEngine runtime and NPU provider before downloading large .axmodel files
+        self._axe = _ensure_axengine_runtime()
 
         file_names = list(self.download_urls.keys())
         if not all(
             os.path.exists(os.path.join(self.download_path, n)) for n in file_names
         ):
-            logger.debug("Starting model download for %s", self.model_name)
+            logger.debug(
+                "Starting model download for %s (%s)", self.model_name, variant_dir
+            )
             self.downloader = ModelDownloader(
                 model_name=self.model_name,
                 download_path=self.download_path,
@@ -231,7 +276,11 @@ class AXEngineMobileCLIP2Embedding(BaseEmbedding):
                 ModelStatusTypesEnum.downloaded,
             )
             self._load_model_and_utils()
-            logger.debug("Models are already downloaded for %s", self.model_name)
+            logger.debug(
+                "Models are already downloaded for %s (%s)",
+                self.model_name,
+                variant_dir,
+            )
 
     def _download_model(self, path: str) -> None:
         file_name = os.path.basename(path)
@@ -262,35 +311,33 @@ class AXEngineMobileCLIP2Embedding(BaseEmbedding):
         if self.downloader:
             self.downloader.wait_for_download()
 
-        ensure_installed(AXENGINE_MANIFEST)
-        activate(AXENGINE_MANIFEST)
-
-        try:
-            import axengine as axe
-        except ModuleNotFoundError:
-            raise ImportError(
-                "AXEngine is not installed; check startup logs for runtime dependency errors"
-            ) from None
-
-        vision_path = os.path.join(self.download_path, VISION_MODEL_FILE)
-        text_path = os.path.join(self.download_path, TEXT_MODEL_FILE)
+        vision_path = os.path.join(self.download_path, self.vision_model_file)
+        text_path = os.path.join(self.download_path, self.text_model_file)
         bpe_path = os.path.join(self.download_path, BPE_VOCAB_FILE)
 
         self.tokenizer = ClipSimpleTokenizer(bpe_path)
-        logger.info("Loading AXEngine MobileCLIP2-S2 vision encoder: %s", vision_path)
-        self.vision_session = axe.InferenceSession(vision_path)
+        logger.info("Loading AXEngine MobileCLIP2 vision encoder: %s", vision_path)
+        self.vision_session = self._axe.InferenceSession(vision_path)
         vis_inputs = self.vision_session.get_inputs()
         self.vision_input_name = vis_inputs[0].name if vis_inputs else "image"
 
-        logger.info("Loading AXEngine MobileCLIP2-S2 text encoder: %s", text_path)
-        self.text_session = axe.InferenceSession(text_path)
+        logger.info("Loading AXEngine MobileCLIP2 text encoder: %s", text_path)
+        self.text_session = self._axe.InferenceSession(text_path)
         txt_inputs = self.text_session.get_inputs()
         self.text_input_name = txt_inputs[0].name if txt_inputs else "text"
 
+        self.text_batch_size = 1
+        if txt_inputs and getattr(txt_inputs[0], "shape", None):
+            dim0 = txt_inputs[0].shape[0]
+            if isinstance(dim0, int) and dim0 > 0:
+                self.text_batch_size = dim0
+
         logger.info(
-            "AXEngine MobileCLIP2-S2 ready (vision_in=%s, text_in=%s, out_dim=%d)",
+            "AXEngine MobileCLIP2 ready (size=%s, vision_in=%s, text_in=%s, text_batch=%d, out_dim=%d)",
+            self.model_size,
             self.vision_input_name,
             self.text_input_name,
+            self.text_batch_size,
             _OUTPUT_DIM,
         )
 
@@ -341,14 +388,15 @@ class AXEngineMobileCLIP2Embedding(BaseEmbedding):
         )
 
     def _run_text(self, token_ids: np.ndarray) -> np.ndarray:
-        """Run fixed-batch-3 text encoder by chunking and zero-padding tail rows."""
+        """Run text encoder using the compiled batch size, zero-padding any tail chunk."""
         n = token_ids.shape[0]
+        bs = self.text_batch_size
         chunks: list[np.ndarray] = []
-        for start in range(0, n, _TEXT_BATCH_SIZE):
-            sub = token_ids[start : start + _TEXT_BATCH_SIZE]
+        for start in range(0, n, bs):
+            sub = token_ids[start : start + bs]
             count = sub.shape[0]
-            if count < _TEXT_BATCH_SIZE:
-                batch = np.zeros((_TEXT_BATCH_SIZE, _CONTEXT_LENGTH), dtype=np.int32)
+            if count < bs:
+                batch = np.zeros((bs, _CONTEXT_LENGTH), dtype=np.int32)
                 batch[:count] = sub
             else:
                 batch = np.ascontiguousarray(sub, dtype=np.int32)

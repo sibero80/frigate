@@ -31,9 +31,8 @@ from frigate.util.file import get_event_thumbnail_bytes
 
 from .axengine.mobileclip2_embedding import (
     BPE_VOCAB_FILE,
-    TEXT_MODEL_FILE,
-    VISION_MODEL_FILE,
     AXEngineMobileCLIP2Embedding,
+    get_model_files,
 )
 from .axengine.mobileclip2_embedding import (
     MODEL_NAME as AXENGINE_MOBILECLIP2_MODEL_NAME,
@@ -153,6 +152,7 @@ class Embeddings:
         elif model_cfg == SemanticSearchModelEnum.axengine_mobileclip2:
             self.embedding = AXEngineMobileCLIP2Embedding(
                 requestor=self.requestor,
+                model_size=self.config.semantic_search.model_size,
             )
             self.text_embedding = lambda input_data: self.embedding(
                 input_data, embedding_type="text"
@@ -192,9 +192,12 @@ class Embeddings:
                 "jinaai/jina-clip-v2-preprocessor_config.json",
             ]
         elif model_cfg == SemanticSearchModelEnum.axengine_mobileclip2:
+            _, vision_file, text_file = get_model_files(
+                self.config.semantic_search.model_size
+            )
             models = [
-                f"{AXENGINE_MOBILECLIP2_MODEL_NAME}-{VISION_MODEL_FILE}",
-                f"{AXENGINE_MOBILECLIP2_MODEL_NAME}-{TEXT_MODEL_FILE}",
+                f"{AXENGINE_MOBILECLIP2_MODEL_NAME}-{vision_file}",
+                f"{AXENGINE_MOBILECLIP2_MODEL_NAME}-{text_file}",
                 f"{AXENGINE_MOBILECLIP2_MODEL_NAME}-{BPE_VOCAB_FILE}",
             ]
         else:  # Default to jinav1

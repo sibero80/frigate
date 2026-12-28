@@ -326,9 +326,10 @@ export default function Explore() {
     !(JINA_EMBEDDING_MODELS as readonly string[]).includes(modelVersion);
 
   // Text model state (skipped for GenAI - no local models)
+  const axMobileClipVariant = modelSize === "large" ? "s4" : "s2";
   const textModelFile =
     modelVersion === "axengine_mobileclip2"
-      ? "AXERA-TECH/MobileCLIP-mobileclip2_s2_text_encoder.axmodel"
+      ? `AXERA-TECH/MobileCLIP-mobileclip2_${axMobileClipVariant}_text_encoder.axmodel`
       : modelVersion === "jinav1"
         ? "jinaai/jina-clip-v1-text_model_fp16.onnx"
         : modelSize === "large"
@@ -348,7 +349,7 @@ export default function Explore() {
   // Vision model state (same as text model for jinav2)
   const visionModelFile =
     modelVersion === "axengine_mobileclip2"
-      ? "AXERA-TECH/MobileCLIP-mobileclip2_s2_image_encoder.axmodel"
+      ? `AXERA-TECH/MobileCLIP-mobileclip2_${axMobileClipVariant}_image_encoder.axmodel`
       : modelVersion === "jinav1"
         ? modelSize === "large"
           ? "jinaai/jina-clip-v1-vision_model_fp16.onnx"
@@ -361,7 +362,7 @@ export default function Explore() {
   // Preprocessor/feature extractor state (axengine_mobileclip2 has no separate preprocessor file)
   const { payload: visionFeatureExtractorState } = useModelState(
     modelVersion === "axengine_mobileclip2"
-      ? "AXERA-TECH/MobileCLIP-mobileclip2_s2_image_encoder.axmodel"
+      ? `AXERA-TECH/MobileCLIP-mobileclip2_${axMobileClipVariant}_image_encoder.axmodel`
       : modelVersion === "jinav1"
         ? "jinaai/jina-clip-v1-preprocessor_config.json"
         : "jinaai/jina-clip-v2-preprocessor_config.json",
