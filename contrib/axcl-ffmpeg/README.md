@@ -38,4 +38,11 @@ ffmpeg:
     - yuv420p
 ```
 
-For cameras whose H.264 substream advertises High Level 5.1 on a sub-720p resolution, add `-ax_h264_level "3.1"` to that camera's `ffmpeg.hwaccel_args`. Keep `detect` and `record` on separate camera `ffmpeg.inputs` entries so `record` runs pure `-c copy` without passing `-c:a` alongside `h264_axdec`.
+For cameras whose H.264 substream advertises High Level 5.1 on a sub-720p resolution, add `-ax_h264_level "3.1"` to that camera's `ffmpeg.hwaccel_args`. For HEVC cameras, set `-c:v hevc_axdec` (and optionally `-ax_hevc_level "4.1"` if a camera advertises an oversized SPS level). Keep `detect` and `record` on separate camera `ffmpeg.inputs` entries so `record` runs pure `-c copy` without passing `-c:a` alongside `h264_axdec`/`hevc_axdec`.
+
+## Upstream AXCL Bugs Tracked
+
+Two closed-source vendor bugs in `AXCL 3.6.5` (also reproduced in `AXCL 3.10.2`) currently prevent a direct upstream `preset-axcl-h264` in Frigate without this wrapper:
+
+1. **`libaxcl_rt.so` writes diagnostics to `stdout` (`fd 1`):** On first decode call from a worker thread, `libaxcl_rt.so` prints `[E][context][axclrtGetCurrentContext][83]: thread <tid> hasn't binded any context yet` to `fd 1` instead of `fd 2`, corrupting piped binary streams (such as FFmpeg `rawvideo` `pipe:`) by ~112 bytes.
+2. **`h264_axdec` aborts on mid-GOP RTSP joins and rejects sub-720p High-5.1 SPS headers:** Feeding live RTSP packets starting on a non-IDR frame returns `AX_ERR_VDEC_STRM_ERROR` (`-EAGAIN`) from the legacy decode callback, triggering `Assertion consumed != (-(11)) failed at libavcodec/decode.c:471` (`SIGABRT`). Additionally, 640x480 streams declaring H.264 Level 5.1 fail with `vdec_sendstream failed ret:0x80080119` until the SPS level header is rewritten to `3.1`.

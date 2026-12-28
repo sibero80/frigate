@@ -69,6 +69,86 @@ class TestAxclFfmpegWrapper(unittest.TestCase):
             env["LD_LIBRARY_PATH"].startswith("/usr/lib/axcl/ffmpeg:/usr/lib/axcl:")
         )
 
+    def test_build_pipeline_cmds_h264_with_level_and_pipe_isolation(self):
+        args = [
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-c:v",
+            "h264_axdec",
+            "-fmt",
+            "yuv420p",
+            "-ax_h264_level",
+            "3.1",
+            "-rtsp_transport",
+            "tcp",
+            "-timeout",
+            "10000000",
+            "-i",
+            "rtsp://127.0.0.1:8554/cam_sub",
+            "-r",
+            "5",
+            "-f",
+            "rawvideo",
+            "pipe:",
+        ]
+        codec, rtsp_idx = wrapper._find_axdec_rtsp(args)
+        self.assertEqual((codec, rtsp_idx), ("h264_axdec", 13))
+        feeder, decoder = wrapper._build_pipeline_cmds(
+            args, codec, rtsp_idx, video_fd=7
+        )
+        self.assertIn("h264_metadata=level=3.1,dump_extra=freq=keyframe", feeder)
+        self.assertIn("-f", feeder)
+        self.assertEqual(feeder[feeder.index("-f") + 1], "h264")
+        self.assertNotIn("-ax_h264_level", decoder)
+        self.assertIn("-use_wallclock_as_timestamps", decoder)
+        self.assertEqual(decoder[-1], "pipe:7")
+
+    def test_build_pipeline_cmds_hevc_axdec_default_and_level(self):
+        args = [
+            "-c:v",
+            "hevc_axdec",
+            "-fmt",
+            "yuv420p",
+            "-rtsp_transport",
+            "tcp",
+            "-i",
+            "rtsp://127.0.0.1:8554/cam_hevc",
+            "-f",
+            "rawvideo",
+            "pipe:",
+        ]
+        codec, rtsp_idx = wrapper._find_axdec_rtsp(args)
+        self.assertEqual((codec, rtsp_idx), ("hevc_axdec", 6))
+        feeder, decoder = wrapper._build_pipeline_cmds(
+            args, codec, rtsp_idx, video_fd=5
+        )
+        self.assertIn("dump_extra=freq=keyframe", feeder)
+        self.assertEqual(feeder[feeder.index("-f") + 1], "hevc")
+        self.assertEqual(decoder[decoder.index("-f") + 1], "hevc")
+        self.assertEqual(decoder[-1], "pipe:5")
+
+        args_lvl = [
+            "-c:v",
+            "hevc_axdec",
+            "-ax_hevc_level",
+            "4.1",
+            "-rtsp_transport",
+            "tcp",
+            "-i",
+            "rtsp://127.0.0.1:8554/cam_hevc",
+            "-f",
+            "rawvideo",
+            "pipe:",
+        ]
+        codec2, rtsp_idx2 = wrapper._find_axdec_rtsp(args_lvl)
+        feeder2, decoder2 = wrapper._build_pipeline_cmds(
+            args_lvl, codec2, rtsp_idx2, video_fd=6
+        )
+        self.assertIn("hevc_metadata=level=4.1,dump_extra=freq=keyframe", feeder2)
+        self.assertNotIn("-ax_hevc_level", decoder2)
+        self.assertEqual(decoder2[-1], "pipe:6")
+
 
 if __name__ == "__main__":
     unittest.main()

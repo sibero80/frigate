@@ -158,17 +158,13 @@ def _stop_proc(proc: subprocess.Popen, grace_s: float = 2.0) -> int:
     return proc.returncode if proc.returncode is not None else -1
 
 
-def main() -> int:
-    args = sys.argv[1:]
-
-    if _needs_system_ffmpeg(args):
-        os.execv(SYSTEM_FFMPEG, [SYSTEM_FFMPEG] + args)
-
-    ax_env = _make_axcl_env()
-    codec, rtsp_idx = _find_axdec_rtsp(args)
-    if not codec or rtsp_idx is None:
-        os.execve(REAL_AXCL_FFMPEG, [REAL_AXCL_FFMPEG] + args, ax_env)
-
+def _build_pipeline_cmds(
+    args: list[str],
+    codec: str,
+    rtsp_idx: int,
+    video_fd: int | None,
+) -> tuple[list[str], list[str]]:
+    """Build (feeder_cmd, decoder_cmd) for RTSP Annex-B H.264/HEVC decoding."""
     fmt = "h264" if codec == "h264_axdec" else "hevc"
     rtsp_url = args[rtsp_idx + 1]
     pre_args = args[:rtsp_idx]
@@ -177,6 +173,7 @@ def main() -> int:
     feeder_input_opts: list[str] = []
     dec_pre_args: list[str] = []
     h264_level: str | None = None
+    hevc_level: str | None = None
     rtsp_val_flags = {
         "-rtsp_transport",
         "-timeout",
@@ -199,6 +196,9 @@ def main() -> int:
         if a == "-ax_h264_level" and i + 1 < len(pre_args):
             h264_level = pre_args[i + 1]
             i += 2
+        elif a == "-ax_hevc_level" and i + 1 < len(pre_args):
+            hevc_level = pre_args[i + 1]
+            i += 2
         elif a in rtsp_val_flags and i + 1 < len(pre_args):
             feeder_input_opts.extend([a, pre_args[i + 1]])
             i += 2
@@ -218,18 +218,17 @@ def main() -> int:
         # Frigate's -vf fps=N pacing accurate for all camera framerates.
         dec_pre_args.extend(["-use_wallclock_as_timestamps", "1"])
 
-    # Isolate stdout rawvideo pipe from libaxcl_rt.so console logs written to fd 1.
-    video_fd: int | None = None
-    for idx in range(len(post_args) - 1, -1, -1):
-        if post_args[idx] in ("pipe:", "pipe:1", "-"):
-            video_fd = os.dup(1)
-            os.set_inheritable(video_fd, True)
-            post_args[idx] = f"pipe:{video_fd}"
-            break
+    if video_fd is not None:
+        for idx in range(len(post_args) - 1, -1, -1):
+            if post_args[idx] in ("pipe:", "pipe:1", "-"):
+                post_args[idx] = f"pipe:{video_fd}"
+                break
 
     feeder_bsf = "dump_extra=freq=keyframe"
     if h264_level and fmt == "h264":
         feeder_bsf = f"h264_metadata=level={h264_level},dump_extra=freq=keyframe"
+    elif hevc_level and fmt == "hevc":
+        feeder_bsf = f"hevc_metadata=level={hevc_level},dump_extra=freq=keyframe"
 
     feeder_cmd = [
         REAL_AXCL_FFMPEG,
@@ -261,6 +260,28 @@ def main() -> int:
         "pipe:0",
         *post_args,
     ]
+    return feeder_cmd, dec_cmd
+
+
+def main() -> int:
+    args = sys.argv[1:]
+
+    if _needs_system_ffmpeg(args):
+        os.execv(SYSTEM_FFMPEG, [SYSTEM_FFMPEG] + args)
+
+    ax_env = _make_axcl_env()
+    codec, rtsp_idx = _find_axdec_rtsp(args)
+    if not codec or rtsp_idx is None:
+        os.execve(REAL_AXCL_FFMPEG, [REAL_AXCL_FFMPEG] + args, ax_env)
+
+    # Isolate stdout rawvideo pipe from libaxcl_rt.so console logs written to fd 1.
+    video_fd: int | None = None
+    post_slice = args[rtsp_idx + 2 :]
+    if any(tok in ("pipe:", "pipe:1", "-") for tok in post_slice):
+        video_fd = os.dup(1)
+        os.set_inheritable(video_fd, True)
+
+    feeder_cmd, dec_cmd = _build_pipeline_cmds(args, codec, rtsp_idx, video_fd)
 
     terminating = threading.Event()
     decoder_done = threading.Event()
