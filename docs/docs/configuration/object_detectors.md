@@ -962,19 +962,24 @@ You can run any AX650/AX8850 YOLO `.axmodel` compiled with the Pulsar2 toolchain
 - 3-output Pulsar2 YOLO11 DFL models (stride 8/16/32 `64+C` merged heads)
 - 6-output Pulsar2 YOLOv8 DFL models (stride 8/16/32 `box[64]` + `class[C]` split heads)
 
-Make sure `width`, `height`, and `input_pixel_format` match the compiled model (for example, `640` x `640` and `rgb` for standard AXERA Pulsar2 YOLO26/YOLO11/YOLOv8 `.axmodel` releases).
+Make sure `width`, `height`, `input_tensor`, `input_dtype`, and `input_pixel_format` match the compiled model (for example, `640` x `640`, `nhwc`, `int`, and `rgb` for standard AXERA Pulsar2 YOLO26/YOLO11/YOLOv8 `.axmodel` releases). Startup validates the compiled input tensor shape, layout, and dtype against your config and raises a clear error on mismatch.
+
+For hosts with multiple AXERA NPU cards, you can target a specific card by setting the optional `device` index (for example, `device: 0` or `device: 1`) on the detector entry.
 
 ```yaml
-models:
-  - devices:
-      - axengine
-    path: /config/model_cache/axengine_cache/yolo26l_640.axmodel
-    model_type: yolo-generic
-    width: 640
-    height: 640
-    input_dtype: int
-    input_pixel_format: rgb
-    labelmap_path: /labelmap/coco-80.txt
+detectors:
+  axengine1:
+    type: axengine
+    device: 0 # optional; defaults to device 0 when omitted
+
+model:
+  path: /config/model_cache/axengine_cache/yolo26l_640.axmodel
+  model_type: yolo-generic
+  width: 640
+  height: 640
+  input_dtype: int
+  input_pixel_format: rgb
+  labelmap_path: /labelmap/coco-80.txt
 ```
 
 ---
